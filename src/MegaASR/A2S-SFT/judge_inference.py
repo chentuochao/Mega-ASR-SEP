@@ -4,6 +4,7 @@ import torch
 import action_format
 import modeling
 from dataloader import _build_judge_batch, _model_prefix
+from judge_data import normalize
 
 
 def _to_model(batch, model):
@@ -30,7 +31,10 @@ def judge_candidate(model, processor, sep_audio, mix_audio, candidate,
     ids = action_format.resolve_protocol_token_ids(processor.tokenizer)
     token = action_format.choose_action_token(logits, ids, decoding_mode)
     action, failure = action_format.parse_action_id(token, ids)
-    return {'generated_transcription': candidate, 'action_token_id': int(token),
+    # generated_transcription keeps the readable text for downstream use;
+    # judge_input is the normalized form the judge actually received.
+    return {'generated_transcription': candidate, 'judge_input': normalize(candidate),
+            'action_token_id': int(token),
             'parsed_action': action, 'action_valid': failure is None,
             'effective_action': action if action is not None else 'REJECT',
             'action_failure_reason': failure,
@@ -58,8 +62,12 @@ def transcribe_and_judge(model, judge_processor, production_processor, sep_audio
         generated = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
     sequences = generated.sequences if hasattr(generated, 'sequences') else generated
     continuation = sequences[0, inputs['input_ids'].shape[1]:].tolist()
-    candidate = production_processor.tokenizer.decode(continuation, skip_special_tokens=True,
-                                                      clean_up_tokenization_spaces=False)
+    decoded = production_processor.tokenizer.decode(continuation, skip_special_tokens=True,
+                                                    clean_up_tokenization_spaces=False)
+    # Apply the same cleanup as eval_checkpoint.transcribe: strip the language
+    # tag and collapse repeated-text loops before judging or scoring.
+    from qwen_asr.inference.utils import parse_asr_output
+    _, candidate = parse_asr_output(decoded, user_language=language)
     result = judge_candidate(model, judge_processor, sep_audio, mix_audio, candidate,
                              language, decoding_mode)
     eos = modeling.generation_eos_ids(production_processor.tokenizer)

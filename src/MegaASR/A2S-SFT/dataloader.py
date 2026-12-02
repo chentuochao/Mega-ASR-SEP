@@ -391,11 +391,13 @@ def _build_judge_batch(processor, features, audios, language,
                        quality_feature_mode, reject_weight):
     """Build audio/candidate/EOS/query inputs with action-only supervision.
 
-    Candidate text comes from generated_transcription. Reference text, stored
+    Candidate text comes from generated_transcription, normalized with
+    judge_data.normalize (lowercase, no punctuation, numbers as words). Reference text, stored
     WER, and label_hypothesis are excluded from the model input sequence.
     """
     if quality_feature_mode != "none":
         raise ValueError("Judge inputs must not contain quality/label hints")
+    from judge_data import normalize as normalize_candidate
     actions = _validate_actions(features, reject_weight)
     tokenizer = processor.tokenizer
     if tokenizer.padding_side != "left":
@@ -406,6 +408,9 @@ def _build_judge_batch(processor, features, audios, language,
         candidate = row.get("generated_transcription")
         if not isinstance(candidate, str):
             raise ValueError(f"Row {i} requires generated_transcription (empty string is allowed)")
+        # Training and inference both pass through here, so the judge always
+        # receives the same text form: production WER normalization.
+        candidate = normalize_candidate(candidate)
         # Text may not introduce structural/audio placeholders into this sequence.
         for token in tokenizer.all_special_tokens:
             if token and token in candidate:

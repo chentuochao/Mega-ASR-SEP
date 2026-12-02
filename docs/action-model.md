@@ -93,6 +93,10 @@ Each batch uses one decoder forward pass with this sequence:
 [audio prompt and language prefix] generated_transcription <EOS> <|action_query|>
 ```
 
+The judge receives the candidate in normalized form: lowercase, without punctuation, with numbers written as words.
+The batch builder applies `judge_data.normalize` during both training and inference, so the two always match.
+The released judge was trained on candidates in this form.
+
 The query attends to audio and candidate tokens.
 Cross-entropy loss applies only to the action prediction at the query position.
 The loss can weight examples by action class.
@@ -272,6 +276,8 @@ python src/MegaASR/A2S-SFT/tests/eval_checkpoint.py \
 ```
 
 Pipeline mode accepts `audio_sep`, `audio_mix`, and reference `text` without prepared candidates or labels.
+It cleans each transcript with the same `parse_asr_output` step as ASR evaluation.
+That step removes the language tag and collapses repeated text.
 It calculates WER and the correct action for each generated transcript.
 Saved `wer` and `action` fields do not determine these targets.
 
@@ -293,6 +299,8 @@ python src/MegaASR/A2S-SFT/eval_judge.py \
 ```
 
 This command writes `persample.jsonl` and `summary.json` under `--out-dir`.
+Both commands default to pipeline mode.
+If `--sr` is omitted, the shared evaluator uses the sample rate recorded in the checkpoint's `run_config.json`.
 Its option names use hyphens. The shared evaluator uses underscore names such as `--decoding_mode`.
 For saved candidates, select a prepared manifest and change either command's mode to `cached`.
 
@@ -300,6 +308,7 @@ For saved candidates, select a prepared manifest and change either command's mod
 
 ASR prediction rows contain `index`, `audio_path`, `ref`, `hyp`, and `wer`.
 Judge rows also contain the candidate, parsed action, effective action, validity, and WER-derived target.
+`generated_transcription` keeps the readable transcript, and `judge_input` holds the normalized text the judge received.
 ASR summaries record corpus WER, mean utterance WER, and median utterance WER.
 Judge summaries additionally record:
 

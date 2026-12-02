@@ -112,7 +112,9 @@ def validate_action_format_args(args):
             raise ValueError("Judge training requires frozen encoder, fusion and aligner")
         if not args.merge_lora_into_base_from.strip():
             raise ValueError("Judge training requires a production checkpoint")
-        if args.quality_feature_mode != "none" or not args.use_fusion or args.collator != "action_mix":
+        # "auto" resolves to action_mix here, because fusion and action training are both required.
+        if (args.quality_feature_mode != "none" or not args.use_fusion
+                or args.collator not in ("auto", "action_mix")):
             raise ValueError("Judge v1 requires action_mix fusion inputs and no quality hints")
 
 

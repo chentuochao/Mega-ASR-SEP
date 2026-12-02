@@ -13,17 +13,18 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/MegaASR/A2S-SFT'))
-from judge_data import SCHEMA, NORMALIZATION, candidate_wer, fingerprint, normalize, validate_judge_manifest
+from judge_data import (SCHEMA, NORMALIZATION, candidate_wer, fingerprint, normalize,
+                        read_jsonl_rows as read_rows, validate_judge_manifest)
 
 
-def read_rows(path):
-    return [(index, json.loads(line)) for index, line in enumerate(path.read_text().splitlines())
-            if line.strip()]
+def same_path(a, b):
+    """Compare checkpoint paths after resolving relative paths and symlinks."""
+    return os.path.realpath(a) == os.path.realpath(b)
 
 
 def load_predictions(path, summary_path, source_rows, checkpoint):
     summary = json.loads(summary_path.read_text())
-    if os.path.normpath(summary.get('checkpoint_dir', '')) != os.path.normpath(checkpoint):
+    if not same_path(summary.get('checkpoint_dir', ''), checkpoint):
         raise ValueError('Prediction summary checkpoint does not match --checkpoint')
     predictions = {}
     for _, prediction in read_rows(path):
@@ -71,7 +72,7 @@ def main():
     if not args.predictions:
         if not source_meta:
             raise ValueError('Recorded source candidates require a metadata sidecar')
-        if os.path.normpath(source_meta.get('checkpoint_id', '')) != os.path.normpath(args.checkpoint):
+        if not same_path(source_meta.get('checkpoint_id', ''), args.checkpoint):
             raise ValueError('Source checkpoint provenance does not match --checkpoint')
     config = json.loads(Path(args.generation_config).read_text())
     if not isinstance(config, dict) or not config:
@@ -89,6 +90,12 @@ def main():
         for summary_key, config_key in settings.items():
             if summary_key in summary and config_key in config and summary[summary_key] != config[config_key]:
                 raise ValueError(f'Generation setting disagrees with the prediction summary: {config_key}')
+    for index, source_row in source_rows:
+        for field in ('audio_sep', 'audio_mix'):
+            if not isinstance(source_row.get(field), str) or not source_row[field]:
+                raise ValueError(f'{source}:{index + 1}: missing {field}')
+        if source_row.get('prompt') or source_row.get('quality_context'):
+            raise ValueError(f'{source}:{index + 1}: judge rows must not carry prompt or quality hints')
     rows = []
     for index, source_row in source_rows:
         row = dict(source_row)
@@ -112,10 +119,21 @@ def main():
                         prediction_summary=summary,
                         prediction_summary_sha256=fingerprint(args.prediction_summary))
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(''.join(json.dumps(r, ensure_ascii=False, allow_nan=False)+'\n' for r in rows))
-    metadata['manifest_sha256'] = fingerprint(output)
-    sidecar.write_text(json.dumps(metadata, indent=2)+'\n')
-    validate_judge_manifest(output, args.checkpoint, args.wer_threshold)
+    # Write and validate temporary files, then rename them, so a failed check
+    # leaves nothing behind that blocks a rerun.
+    partial = output.with_name(output.name + '.partial')
+    partial_sidecar = Path(str(partial) + '.meta.json')
+    try:
+        partial.write_text(''.join(json.dumps(r, ensure_ascii=False, allow_nan=False)+'\n' for r in rows))
+        metadata['manifest_sha256'] = fingerprint(partial)
+        partial_sidecar.write_text(json.dumps(metadata, indent=2)+'\n')
+        validate_judge_manifest(partial, args.checkpoint, args.wer_threshold)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        partial_sidecar.unlink(missing_ok=True)
+        raise
+    os.replace(partial, output)
+    os.replace(partial_sidecar, sidecar)
     print(json.dumps(metadata, indent=2))
 
 
