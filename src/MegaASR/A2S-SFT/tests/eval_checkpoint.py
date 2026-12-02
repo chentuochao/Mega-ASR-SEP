@@ -114,13 +114,16 @@ def normalize_string(text: str) -> str:
 
 def _code_revision():
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../.."))
-    result = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=repo_root,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo_root,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    except OSError:  # git is not installed in some compute images
+        return None
     return result.stdout.strip() if result.returncode == 0 else None
 
 
@@ -435,7 +438,8 @@ def _dispatch_action_eval(args):
         import eval_action_checkpoint
         forwarded = ['--checkpoint_dir', args.checkpoint_dir, '--val_file', args.val_file,
                      '--out_json', args.out_json, '--summary_json', args.summary_json,
-                     '--max_new_tokens', str(args.max_new_tokens), '--sr', str(args.sr),
+                     '--max_new_tokens', str(args.max_new_tokens),
+                     '--sr', str(args.sr if args.sr is not None else (config or {}).get('sr', 16000)),
                      '--decoding_mode', args.decoding_mode]
         for name in ('base_model_path', 'merged_from_lora_path', 'use_fusion', 'fusion_type',
                      'language', 'quality_feature_mode', 'wer_threshold', 'device', 'limit'):
@@ -515,7 +519,9 @@ def main(argv=None):
                     help="which JSONL field to read as the input audio path (default: audio_sep). "
                          "E.g. pass 'libritts_path' to evaluate on the clean pre-mix source instead.")
     ap.add_argument("--device", default=None)
-    ap.add_argument("--sr", type=int, default=16000)
+    ap.add_argument("--sr", type=int, default=None,
+                    help="Audio sample rate. Auto-filled from run_config.json's 'sr' "
+                         "if left unset (falls back to 16000).")
     ap.add_argument("--collator", default=None, choices=["none", "white_noise_test"],
                     help="How to build eval audio per row. 'none' reads "
                          "audio_sep/audio_mix from the val jsonl as-is. "
@@ -566,6 +572,8 @@ def main(argv=None):
         args.wn_seed = run_config.get("wn_seed", 0) if run_config else 0
     if args.language is None:
         args.language = run_config.get("language", "English") if run_config else "English"
+    if args.sr is None:
+        args.sr = run_config.get("sr", 16000) if run_config else 16000
     if args.base_model_path is None:
         args.base_model_path = (
             (run_config.get("model_path") if run_config else None)
@@ -688,30 +696,35 @@ def main(argv=None):
     if args.summary_json:
         # Write aggregate metrics after every selected sample has been evaluated.
         os.makedirs(os.path.dirname(os.path.abspath(args.summary_json)), exist_ok=True)
-        with open(args.summary_json, "w") as f:
-            json.dump({
-                "checkpoint_dir": os.path.abspath(args.checkpoint_dir),
-                "val_file": os.path.abspath(args.val_file),
-                "generated_utc": datetime.now(timezone.utc).isoformat(),
-                "code_revision": _code_revision(),
-                "use_fusion": bool(args.use_fusion),
-                "fusion_type": args.fusion_type,
-                "collator": args.collator,
-                "language": args.language,
-                "sampling_rate": args.sr,
-                "normalization": "normalize_string_v1",
-                "n_samples": len(indexed_rows),
-                "source_rows_before_sharding": len(rows),
-                "malformed_source_indices_skipped": malformed_indices,
-                "num_shards": args.num_shards,
-                "shard_index": args.shard_index,
-                "corpus_wer": corpus_wer,
-                "corpus_cer": corpus_cer,
-                "mean_utterance_wer": statistics.mean(utterance_wers),
-                "median_utterance_wer": statistics.median(utterance_wers),
-                "max_new_tokens": args.max_new_tokens,
-                "do_sample": False,
-            }, f, indent=2)
+        # Build the summary first and write it atomically: its existence marks
+        # a scored checkpoint for sweep_eval.py, so it must never be partial.
+        summary = {
+            "checkpoint_dir": os.path.abspath(args.checkpoint_dir),
+            "val_file": os.path.abspath(args.val_file),
+            "generated_utc": datetime.now(timezone.utc).isoformat(),
+            "code_revision": _code_revision(),
+            "use_fusion": bool(args.use_fusion),
+            "fusion_type": args.fusion_type,
+            "collator": args.collator,
+            "language": args.language,
+            "sampling_rate": args.sr,
+            "normalization": "normalize_string_v1",
+            "n_samples": len(indexed_rows),
+            "source_rows_before_sharding": len(rows),
+            "malformed_source_indices_skipped": malformed_indices,
+            "num_shards": args.num_shards,
+            "shard_index": args.shard_index,
+            "corpus_wer": corpus_wer,
+            "corpus_cer": corpus_cer,
+            "mean_utterance_wer": statistics.mean(utterance_wers),
+            "median_utterance_wer": statistics.median(utterance_wers),
+            "max_new_tokens": args.max_new_tokens,
+            "do_sample": False,
+        }
+        partial = args.summary_json + ".partial"
+        with open(partial, "w") as f:
+            json.dump(summary, f, indent=2)
+        os.replace(partial, args.summary_json)
         print(f"[summary_json] wrote {args.summary_json}")
 
 

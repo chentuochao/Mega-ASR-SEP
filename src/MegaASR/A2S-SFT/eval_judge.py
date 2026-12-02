@@ -18,7 +18,7 @@ import jiwer
 import action_format
 import modeling
 from dataloader import read_audio
-from judge_data import candidate_wer, fingerprint, normalize, validate_judge_manifest
+from judge_data import candidate_wer, fingerprint, normalize, read_jsonl_rows, validate_judge_manifest
 from judge_inference import judge_candidate, transcribe_and_judge
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts'))
@@ -87,8 +87,7 @@ def evaluate(*, checkpoint, manifest, out_json, summary_json, mode='pipeline',
             raise ValueError(f'{name} differs from the trained checkpoint configuration')
     if mode == 'cached':
         validate_judge_manifest(manifest, meta['production_adapter_path'], threshold)
-    rows = [(index, json.loads(line)) for index, line in enumerate(Path(manifest).read_text().splitlines())
-            if line.strip()]
+    rows = read_jsonl_rows(manifest)
     if limit is not None:
         rows = rows[:limit]
     if not rows:
@@ -168,7 +167,7 @@ def main(argv=None):
     p.add_argument('--checkpoint', required=True)
     p.add_argument('--manifest', required=True)
     p.add_argument('--out-dir', required=True)
-    p.add_argument('--mode', choices=['cached', 'pipeline'], default='cached')
+    p.add_argument('--mode', choices=['cached', 'pipeline'], default='pipeline')
     p.add_argument('--decoding-mode', choices=action_format.DECODING_MODES, default='unconstrained')
     p.add_argument('--max-new-tokens', type=int, default=256)
     p.add_argument('--device', default=None)
