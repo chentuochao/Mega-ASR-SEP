@@ -1,5 +1,9 @@
 # QA responder and local correctness grader: Linux x86_64, NVIDIA CUDA 12.9.
 # Use Python 3.12 in a separate virtual environment.
+# Native compilation needs matching Python development headers (Python.h).
+# Creating a venv or installing these packages does not supply missing headers.
+# Use Python with headers, such as Conda Python or the verified CUDA container.
+# See PIPELINE.md for environment creation and the interpreter header check.
 # These core pins match the verified Hyak FP8 runtime.
 # ASR uses requirements.txt; CPU PEDANT uses requirements-voicebench-eval.txt.
 --extra-index-url https://download.pytorch.org/whl/cu129

@@ -80,18 +80,65 @@ The parent evaluator uses only Python's standard library.
 The verified FP8 runtime uses vLLM `0.24.0+cu129`, PyTorch `2.11.0+cu129`, and Transformers `5.8.0`.
 Use Python 3.12 on Linux x86_64 with glibc 2.28 or later.
 Use a compatible NVIDIA driver and CUDA 12.9 runtime.
-On Hyak, run these commands inside the allocated compute-node environment or its compatible CUDA container:
+The Python installation must include matching development headers, including `Python.h`.
+The Klone system Python 3.12 used in the reported smoke test lacked these headers.
+Creating a virtual environment from that interpreter does not supply them.
+Native compilation during inference can fail even when package installation and `pip check` succeed.
+See the [vLLM header prerequisite](https://docs.vllm.ai/en/latest/contributing/#testing).
+
+On Hyak, run setup inside the allocated compute-node environment or its compatible CUDA container.
+Set `RUN` to a new directory under `/gscratch/intelligentsystems/daniel/results`.
+Use one of the following environment creation methods.
+
+With a Python 3.12 installation that includes development headers:
 
 ```bash
 python3.12 -m venv "$RUN/qa-env"
 QA_PYTHON="$RUN/qa-env/bin/python"
+```
+
+If the system interpreter lacks headers, use Conda Python or the verified container described below.
+To create a Conda environment:
+
+```bash
+conda create --prefix "$RUN/qa-env" python=3.12 pip -y
+QA_PYTHON="$RUN/qa-env/bin/python"
+```
+
+Check the selected interpreter before installing dependencies or running inference:
+
+```bash
+"$QA_PYTHON" - <<'PY'
+from pathlib import Path
+import sys
+import sysconfig
+
+if sys.version_info[:2] != (3, 12):
+    raise SystemExit(f"Expected Python 3.12; selected {sys.executable}")
+header = Path(sysconfig.get_path("include")) / "Python.h"
+if not header.is_file():
+    raise SystemExit(
+        f"Missing {header} for {sys.executable}. "
+        "Use Python 3.12 with matching development headers, such as Conda Python "
+        "or the verified CUDA container. Recreate the QA environment if needed."
+    )
+print(f"Python development header found: {header}")
+PY
+```
+
+Continue only if this check succeeds.
+Install the QA dependencies:
+
+```bash
 "$QA_PYTHON" -m pip install -r requirements-qa.txt
 "$QA_PYTHON" -m pip check
 "$QA_PYTHON" -m pip freeze > "$RUN/qa-requirements.lock.txt"
 ```
 
+The header check does not verify the compiler, CUDA toolchain, or model execution.
+Run the GPU smoke test below to verify inference in the selected environment.
 Use `--qa-python "$QA_PYTHON"` for responses and `--local-grader-python "$QA_PYTHON"` for local grading.
-Use `source "$RUN/qa-env/bin/activate"` for interactive work.
+For interactive work, use `source "$RUN/qa-env/bin/activate"` for a venv or `conda activate "$RUN/qa-env"` for Conda.
 These NVIDIA wheels do not run on macOS.
 The file pins core packages; the generated lock file also records resolved dependency versions.
 
@@ -107,6 +154,7 @@ Each job restores its virtual environment under `/scr/$USER/fp8-pipeline-$SLURM_
 The existing `$RUN/fp8-python` wrapper runs that environment inside its CUDA container.
 Set `QA_PYTHON="$RUN/fp8-python"` when reusing this setup.
 Use the wrapper because the environment's internal paths require the container bindings.
+Run the header check above through this wrapper to check Python inside the container.
 
 ### CPU scoring virtual environment
 
