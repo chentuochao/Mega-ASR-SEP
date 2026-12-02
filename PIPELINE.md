@@ -74,9 +74,44 @@ Keep the production ASR, text inference, and CPU scoring environments separate.
 Set `ASR_PYTHON` and `QA_PYTHON` to their executable paths or executable container wrappers.
 The parent evaluator uses only Python's standard library.
 
+### QA inference virtual environment
+
+[requirements-qa.txt](requirements-qa.txt) pins the core packages for the QA responder and local correctness grader.
 The verified FP8 runtime uses vLLM `0.24.0+cu129`, PyTorch `2.11.0+cu129`, and Transformers `5.8.0`.
-Use a compatible NVIDIA driver and CUDA runtime.
-The CPU scoring environment uses Python 3.12:
+Use Python 3.12 on Linux x86_64 with glibc 2.28 or later.
+Use a compatible NVIDIA driver and CUDA 12.9 runtime.
+On Hyak, run these commands inside the allocated compute-node environment or its compatible CUDA container:
+
+```bash
+python3.12 -m venv "$RUN/qa-env"
+QA_PYTHON="$RUN/qa-env/bin/python"
+"$QA_PYTHON" -m pip install -r requirements-qa.txt
+"$QA_PYTHON" -m pip check
+"$QA_PYTHON" -m pip freeze > "$RUN/qa-requirements.lock.txt"
+```
+
+Use `--qa-python "$QA_PYTHON"` for responses and `--local-grader-python "$QA_PYTHON"` for local grading.
+Use `source "$RUN/qa-env/bin/activate"` for interactive work.
+These NVIDIA wheels do not run on macOS.
+The file pins core packages; the generated lock file also records resolved dependency versions.
+
+### Existing Hyak virtual environment
+
+The recorded Hyak setup saves the complete environment as:
+
+```text
+/mmfs1/gscratch/intelligentsystems/daniel/environments/fp8-v024-cu129-tf580.tar.gz
+```
+
+Each job restores its virtual environment under `/scr/$USER/fp8-pipeline-$SLURM_JOB_ID/runtime-v024`.
+The existing `$RUN/fp8-python` wrapper runs that environment inside its CUDA container.
+Set `QA_PYTHON="$RUN/fp8-python"` when reusing this setup.
+Use the wrapper because the environment's internal paths require the container bindings.
+
+### CPU scoring virtual environment
+
+[requirements-voicebench-eval.txt](requirements-voicebench-eval.txt) supplies PEDANT and its compatible NumPy and scikit-learn versions.
+Create this environment separately with Python 3.12:
 
 ```bash
 python3.12 -m venv "$RUN/scoring-env"
