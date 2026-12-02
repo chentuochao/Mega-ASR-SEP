@@ -8,6 +8,7 @@ import argparse
 from datetime import datetime, timezone
 import json
 import math
+import os
 from pathlib import Path
 import statistics
 import sys
@@ -22,7 +23,8 @@ from judge_data import candidate_wer, fingerprint, normalize, read_jsonl_rows, v
 from judge_inference import judge_candidate, transcribe_and_judge
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts'))
-from flag_wer_audio import add_flag_arguments, check_flag_arguments, export_flagged_audio, validate_destination
+from flag_wer_audio import (add_flag_arguments, check_flag_arguments, export_flagged_audio,
+                            source_identifier, validate_destination)
 
 
 def summarize(records, threshold):
@@ -127,7 +129,7 @@ def evaluate(*, checkpoint, manifest, out_json, summary_json, mode='pipeline',
                                               **({'measure_time': True} if measure_time else {}))
             wer = candidate_wer(row['text'], result['generated_transcription'])
             truth = 'RESPOND' if wer <= threshold else 'REJECT'
-            record = dict(result, index=index, sample_id=row.get('sample_id', index),
+            record = dict(result, index=index, sample_id=source_identifier(row, index),
                           audio_sep=row['audio_sep'], audio_path=row['audio_sep'],
                           audio_mix=row['audio_mix'],
                           reference=row['text'], ref=normalize(row['text']),
@@ -152,14 +154,30 @@ def evaluate(*, checkpoint, manifest, out_json, summary_json, mode='pipeline',
                                if measure_time and mode == 'pipeline' else None)
     summary['predictions_sha256'] = fingerprint(out_json)
     if flagged_dir is not None:
-        summary['flagged_audio'] = export_flagged_audio(records, flagged_dir, threshold=flag_threshold,
-            input_manifest=manifest, source_manifest=flag_source_manifest,
-            include_clean_reference=flag_clean_reference, records_path=out_json)
-    path = Path(summary_json)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(summary, indent=2, allow_nan=False) + '\n')
+        summary['flagged_audio'] = dict(status='pending')
+    # Save the metrics before the optional audio export, so an export failure
+    # cannot discard a complete evaluation.
+    write_summary(summary_json, summary)
+    if flagged_dir is not None:
+        try:
+            summary['flagged_audio'] = export_flagged_audio(records, flagged_dir, threshold=flag_threshold,
+                input_manifest=manifest, source_manifest=flag_source_manifest,
+                include_clean_reference=flag_clean_reference, records_path=out_json)
+        except Exception as error:
+            summary['flagged_audio'] = dict(status='failed', error=f'{type(error).__name__}: {error}')
+            write_summary(summary_json, summary)
+            raise
+        write_summary(summary_json, summary)
     print(json.dumps(summary, indent=2))
     return summary
+
+
+def write_summary(summary_json, summary):
+    path = Path(summary_json)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(path.name + '.partial')
+    partial.write_text(json.dumps(summary, indent=2, allow_nan=False) + '\n')
+    os.replace(partial, path)
 
 
 def main(argv=None):

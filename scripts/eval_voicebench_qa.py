@@ -15,7 +15,8 @@ def main():
     parser.add_argument('--resources', required=True, type=Path)
     parser.add_argument('--out-records', required=True, type=Path)
     parser.add_argument('--out-summary', required=True, type=Path)
-    parser.add_argument('--gpt-mode', choices=['auto','required','off'], default='auto')
+    parser.add_argument('--gpt-mode', choices=['auto','required','off'], default='off',
+                        help='External GPT grading sends references and responses to the grader endpoint')
     parser.add_argument('--grader-endpoint', default='https://api.openai.com/v1/chat/completions')
     parser.add_argument('--grader-key-env', default='OPENAI_API_KEY')
     parser.add_argument('--cache', type=Path)

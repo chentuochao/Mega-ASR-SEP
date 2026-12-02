@@ -81,13 +81,15 @@ The verified FP8 runtime uses vLLM `0.24.0+cu129`, PyTorch `2.11.0+cu129`, and T
 Use Python 3.12 on Linux x86_64 with glibc 2.28 or later.
 Use a compatible NVIDIA driver and CUDA 12.9 runtime.
 The Python installation must include matching development headers, including `Python.h`.
-The Klone system Python 3.12 used in the reported smoke test lacked these headers.
+Some cluster system Pythons lack these headers; the Klone system Python 3.12 is one example.
 Creating a virtual environment from that interpreter does not supply them.
 Native compilation during inference can fail even when package installation and `pip check` succeed.
 See the [vLLM header prerequisite](https://docs.vllm.ai/en/latest/contributing/#testing).
+`eval_qa_pipeline.py` runs this header check on `--qa-python` and `--local-grader-python` before the ASR stage.
+A missing header stops the run before any GPU work.
 
-On Hyak, run setup inside the allocated compute-node environment or its compatible CUDA container.
-Set `RUN` to a new directory under `/gscratch/intelligentsystems/daniel/results`.
+Run setup on an allocated compute node.
+Set `RUN` to a new directory on shared storage.
 Use one of the following environment creation methods.
 
 With a Python 3.12 installation that includes development headers:
@@ -97,7 +99,7 @@ python3.12 -m venv "$RUN/qa-env"
 QA_PYTHON="$RUN/qa-env/bin/python"
 ```
 
-If the system interpreter lacks headers, use Conda Python or the verified container described below.
+If the system interpreter lacks headers, use Conda Python or the CUDA container described below.
 To create a Conda environment:
 
 ```bash
@@ -108,22 +110,7 @@ QA_PYTHON="$RUN/qa-env/bin/python"
 Check the selected interpreter before installing dependencies or running inference:
 
 ```bash
-"$QA_PYTHON" - <<'PY'
-from pathlib import Path
-import sys
-import sysconfig
-
-if sys.version_info[:2] != (3, 12):
-    raise SystemExit(f"Expected Python 3.12; selected {sys.executable}")
-header = Path(sysconfig.get_path("include")) / "Python.h"
-if not header.is_file():
-    raise SystemExit(
-        f"Missing {header} for {sys.executable}. "
-        "Use Python 3.12 with matching development headers, such as Conda Python "
-        "or the verified CUDA container. Recreate the QA environment if needed."
-    )
-print(f"Python development header found: {header}")
-PY
+"$QA_PYTHON" scripts/check_python_headers.py --require-version 3.12
 ```
 
 Continue only if this check succeeds.
@@ -142,19 +129,37 @@ For interactive work, use `source "$RUN/qa-env/bin/activate"` for a venv or `con
 These NVIDIA wheels do not run on macOS.
 The file pins core packages; the generated lock file also records resolved dependency versions.
 
-### Existing Hyak virtual environment
+### CUDA container environment
 
-The recorded Hyak setup saves the complete environment as:
+A CUDA container supplies Python development headers and the CUDA toolchain.
+[scripts/container_python.sh](scripts/container_python.sh) runs a virtual environment inside an Apptainer container.
+Pass the script's absolute path as `--qa-python` and `--local-grader-python`.
+Configure it with environment variables:
 
-```text
-/mmfs1/gscratch/intelligentsystems/daniel/environments/fp8-v024-cu129-tf580.tar.gz
+| Variable | Meaning |
+|---|---|
+| `QA_CONTAINER` | Apptainer image whose `python3` created the environment, such as `docker://vllm/vllm-openai:v0.19.0` pulled to a `.sif` file |
+| `QA_ENV_PREFIX` | Absolute path where the environment was created; the environment must appear at this path |
+| `QA_ENV_ARCHIVE` | Optional `tar.gz` of the environment, extracted once per job to node-local scratch |
+| `QA_SCRATCH` | Optional node-local directory for the extracted environment and caches |
+| `QA_BINDS` | Comma-separated host paths for the repository, models, and data, such as `/mmfs1,/gscratch,/scr` on Hyak |
+
+Create the environment inside the container, then install the pinned packages through the wrapper:
+
+```bash
+export QA_CONTAINER=/path/to/vllm-openai-v0.19.0.sif
+export QA_ENV_PREFIX="$RUN/qa-env"
+export QA_BINDS=/path/to/shared/storage
+apptainer exec --nv --cleanenv --bind "$QA_BINDS" "$QA_CONTAINER" python3 -m venv "$QA_ENV_PREFIX"
+QA_PYTHON="$PWD/scripts/container_python.sh"
+"$QA_PYTHON" -m pip install -r requirements-qa.txt
+"$QA_PYTHON" -m pip check
 ```
 
-Each job restores its virtual environment under `/scr/$USER/fp8-pipeline-$SLURM_JOB_ID/runtime-v024`.
-The existing `$RUN/fp8-python` wrapper runs that environment inside its CUDA container.
-Set `QA_PYTHON="$RUN/fp8-python"` when reusing this setup.
-Use the wrapper because the environment's internal paths require the container bindings.
-Run the header check above through this wrapper to check Python inside the container.
+To avoid reading the environment from shared storage in every job, archive its contents with `tar -czf qa-env.tar.gz -C "$QA_ENV_PREFIX" .`.
+Write its checksum with `sha256sum qa-env.tar.gz > qa-env.tar.gz.sha256`, and set `QA_ENV_ARCHIVE` to the archive.
+The wrapper verifies the checksum, extracts the archive to node-local scratch, and mounts it at `QA_ENV_PREFIX`.
+Keep an empty directory at `QA_ENV_PREFIX` when its parent directory is bound.
 
 ### CPU scoring virtual environment
 
@@ -225,6 +230,7 @@ Use `--base-model-path` and `--production-adapter-path` if checkpoint dependenci
 
 For PEDANT-only evaluation, omit all `--local-grader-*` arguments and retain `--voicebench-gpt-mode off`.
 For official GPT grading, omit those arguments and select `--voicebench-gpt-mode required`.
+GPT grading is off by default, because it sends reference answers and responses to an external API.
 That mode reads `OPENAI_API_KEY` from the environment and uses the pinned upstream `gpt-4o-mini` configuration.
 The local Qwen correctness score remains separate from the official GPT score.
 
@@ -262,6 +268,7 @@ Replace `--checkpoint` with `--asr-results-dir` to replay a completed, checksumm
 Keep the manifest bytes, row order, selected limit, and prediction files unchanged.
 Add `--qa-resume-dir` to reuse a completed prefix from an interrupted direct QA stage.
 Resume requires matching model provenance, generation settings, and input records.
+It reads the earlier run's response file: `generation.jsonl` for VoiceBench runs and `persample.jsonl` otherwise.
 It writes to a new output directory and preserves previous results.
 
 Run the focused tests with the CPU scoring environment:

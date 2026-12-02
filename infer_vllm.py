@@ -113,6 +113,11 @@ def run_response(args):
     max_model_len = kwargs.pop("max_model_len")
     if args.task == "respond" and args.qa_output and args.qa_output.exists():
         raise FileExistsError("Select a new --qa-output path")
+    transcript = None
+    if args.task == "respond":
+        transcript = args.transcript if args.transcript is not None else args.transcript_file.read_text()
+        if not transcript.strip():
+            raise ValueError("The candidate transcript is empty")
     started = time.perf_counter()
     responder = TextResponseModel(args.qa_model_path, backend=args.qa_backend, device=args.qa_device,
         enable_thinking=args.qa_enable_thinking, model_name=args.qa_model_name,
@@ -122,9 +127,6 @@ def run_response(args):
         serve_response_model(responder, host=args.qa_host, port=args.qa_port,
                              ready_file=args.qa_ready_file, max_tokens=args.qa_max_tokens)
         return 0
-    transcript = args.transcript if args.transcript is not None else args.transcript_file.read_text()
-    if not transcript.strip():
-        raise ValueError("The candidate transcript is empty")
     sys.path.insert(0, str(ROOT_DIR / "scripts"))
     from qa_pipeline import messages_for
     result = responder.generate(messages_for(transcript, 'unscored'),

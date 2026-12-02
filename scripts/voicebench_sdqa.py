@@ -3,6 +3,7 @@ import ast
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import hashlib
+import http.client
 import importlib.metadata
 import json
 import os
@@ -56,6 +57,26 @@ def response_messages(transcript, reference_text=False):
             dict(role='user', content=transcript)]
 
 
+def verify_resources(resources):
+    """Check PEDANT classifier files against the checksums pinned in this repository.
+
+    A resources folder's own PROVENANCE.json is not trusted on its own: any
+    folder can describe itself consistently. Uses only the standard library.
+    """
+    resources = Path(resources)
+    pinned = json.loads((UPSTREAM/'PEDANT_RESOURCES.json').read_text())
+    provenance_path = resources/'PROVENANCE.json'
+    if not provenance_path.is_file():
+        raise ValueError(f'Missing {provenance_path}; run scripts/download_voicebench_resources.py')
+    provenance = json.loads(provenance_path.read_text())
+    if provenance.get('revision') != pinned['revision'] or provenance.get('sha256') != pinned['sha256']:
+        raise ValueError('PEDANT resources were not prepared from the pinned qa_metrics revision')
+    for name, expected in pinned['sha256'].items():
+        if not (resources/name).is_file() or sha(resources/name) != expected:
+            raise ValueError(f'PEDANT resource checksum mismatch: {name}')
+    return provenance
+
+
 def load_evaluator(resources):
     import joblib
     import numpy as np
@@ -65,10 +86,7 @@ def load_evaluator(resources):
     if importlib.metadata.version('scikit-learn') != '1.3.2':
         raise ValueError('Use scikit-learn==1.3.2 for VoiceBench parity')
     resources = Path(resources)
-    provenance = json.loads((resources/'PROVENANCE.json').read_text())
-    for name, expected in provenance['sha256'].items():
-        if sha(resources/name) != expected:
-            raise ValueError(f'PEDANT resource checksum mismatch: {name}')
+    provenance = verify_resources(resources)
     # Keep PEDANT methods unchanged. Its upstream constructor downloads mutable
     # files into site-packages; inject the same pinned classifiers instead.
     pedant = PEDANT.__new__(PEDANT)
@@ -118,7 +136,8 @@ class OfficialGPTGrader:
                     raise ValueError('Expected three nonempty grading votes')
                 votes = [value.strip() for value in contents]
                 return dict(votes=votes, served_model=result.get('model'), usage=result.get('usage'), error=None)
-            except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError, TypeError) as exc:
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError,
+                    KeyError, TypeError) as exc:
                 status = getattr(exc, 'code', None)
                 provider_code = None
                 provider_type = None
@@ -134,15 +153,20 @@ class OfficialGPTGrader:
                         pass
                 error = dict(votes=None, error=type(exc).__name__, http_status=status,
                              provider_error_code=provider_code, provider_error_type=provider_type)
-                if status in (400,401,403,404) or provider_code == 'insufficient_quota' or provider_type == 'insufficient_quota':
+                # Credentials, quota and model errors affect every request: stop all of them.
+                if (status in (401, 403) or provider_type == 'insufficient_quota'
+                        or provider_code in ('insufficient_quota', 'invalid_api_key', 'model_not_found')):
                     self.fatal_error = error
+                    return error
+                # Other client errors describe this request only: record it and continue.
+                if status is not None and 400 <= status < 500 and status not in (408, 409, 429):
                     return error
                 if attempt == 24:
                     return error
                 time.sleep(30)
 
 
-def score_records(rows, records, policies, resources, *, gpt_mode='auto', key_env='OPENAI_API_KEY',
+def score_records(rows, records, policies, resources, *, gpt_mode='off', key_env='OPENAI_API_KEY',
                   endpoint='https://api.openai.com/v1/chat/completions', cache_path=None):
     if len(rows) != len(records) or not rows:
         raise ValueError('Scoring requires complete joined rows and predictions')

@@ -24,8 +24,13 @@ def fingerprint(path):
 
 
 def read_jsonl(path):
-    with Path(path).open() as handle:
-        return [json.loads(line) for line in handle if line.strip()]
+    return [row for _, row in read_jsonl_indexed(path)]
+
+
+def read_jsonl_indexed(path):
+    """(zero-based physical line number, row) pairs, as eval_judge numbers rows."""
+    with Path(path).open(encoding='utf-8') as handle:
+        return [(index, json.loads(line)) for index, line in enumerate(handle) if line.strip()]
 
 
 def add_flag_arguments(parser):
@@ -71,16 +76,27 @@ def record_wer(record):
     return float(value)
 
 
+def source_identifier(row, line_index):
+    """The one sample-identifier rule: sample_id, then utt_id, then line number.
+
+    line_index is the zero-based physical line number in the manifest, so blank
+    lines do not shift identifiers. eval_judge.py records the same value.
+    """
+    return row.get('sample_id', row.get('utt_id', line_index))
+
+
 def sample_id(row, index):
-    value = row.get('sample_id', row.get('utt_id', index))
+    value = source_identifier(row, index)
     if not isinstance(value, (str, int)) or isinstance(value, bool) or str(value) == '':
         raise ValueError('Invalid sample identifier')
     return str(value)
 
 
 def index_rows(rows):
+    """Index (line number, row) pairs, or plain rows numbered by position."""
     indexed = {}
-    for index, row in enumerate(rows):
+    pairs = rows if all(isinstance(entry, tuple) for entry in rows) else list(enumerate(rows))
+    for index, row in pairs:
         key = sample_id(row, index)
         if key in indexed:
             raise ValueError(f'Duplicate sample identifier: {key}')
@@ -104,7 +120,7 @@ def export_flagged_audio(records, out_dir, *, threshold, input_manifest=None,
     for label, path in [('input_manifest', input_manifest), ('source_manifest', source_manifest)]:
         if path is not None:
             path = Path(path).resolve()
-            manifests.append((path.parent, index_rows(read_jsonl(path))))
+            manifests.append((path.parent, index_rows(read_jsonl_indexed(path))))
             provenance[label] = dict(path=str(path), sha256=fingerprint(path))
     if records_path is not None:
         provenance['records'] = dict(path=str(Path(records_path).resolve()), sha256=fingerprint(records_path))

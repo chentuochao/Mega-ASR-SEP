@@ -36,7 +36,11 @@ def load_resume(config, rows, records):
     provenance = json.loads((Path(config['model_path'])/'model_provenance.json').read_text())
     if not original_revision or provenance.get('revision') != original_revision:
         raise ValueError('Saved QA model revision does not match current weights')
-    path = directory/'generation.jsonl'
+    # VoiceBench runs write generation.jsonl; other tasks write persample.jsonl.
+    output_name = Path(source.get('output_records') or 'generation.jsonl').name
+    path = directory/output_name
+    if not path.is_file():
+        raise FileNotFoundError(f'Saved QA responses not found: {path}')
     saved = read_jsonl(path)
     validate_qa_resume(rows, records, config['policies'], saved)
     return saved, dict(directory=str(directory.resolve()), n_records=len(saved),

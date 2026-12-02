@@ -139,7 +139,7 @@ runpy.run_path(sys.argv[0],run_name='__main__')
                 '--qa-tensor-parallel-size', '2', '--qa-dtype', 'float16',
                 '--local-grader-tensor-parallel-size', '2', '--local-grader-dtype', 'float16',
                 '--voicebench-resources', str(RESOURCES), '--voicebench-gpt-mode', 'off',
-                '--policies', 'judge', 'always_respond']
+                '--policies', 'judge', 'always_respond', '--skip-python-header-check']
             environment = dict(os.environ, MODEL_TEST_LOCK=str(root / 'model.lock'),
                 MODEL_TEST_CALLS=str(root/'calls.jsonl'), PYTHONDONTWRITEBYTECODE='1')
             result = subprocess.run(command, env=environment, text=True, capture_output=True)

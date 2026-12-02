@@ -46,7 +46,7 @@ def main():
             if not original.is_file():
                 raise ValueError(f'Missing {field}: {original}')
             if args.stage_audio_dir:
-                destination = args.stage_audio_dir/f'{index:06d}_{field}.wav'
+                destination = args.stage_audio_dir/f'{index:06d}_{field}{original.suffix.lower() or ".wav"}'
                 shutil.copy2(original, destination)
                 expected = fingerprint(original)
                 if fingerprint(destination) != expected:

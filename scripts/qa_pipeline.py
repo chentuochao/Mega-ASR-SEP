@@ -1,5 +1,6 @@
 """QA requests and selective-prediction metrics. No model dependencies."""
 import hashlib
+import http.client
 import ipaddress
 import json
 import math
@@ -23,7 +24,9 @@ def fingerprint(path):
 
 
 def read_jsonl(path):
-    rows = [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+    # Split on newlines only; str.splitlines() also splits at U+2028/U+2029/U+0085.
+    with Path(path).open(encoding='utf-8') as handle:
+        rows = [json.loads(line) for line in handle if line.strip()]
     if not rows or any(not isinstance(row, dict) for row in rows):
         raise ValueError(f'{path}: expected nonempty JSONL objects')
     return rows
@@ -167,7 +170,8 @@ class ChatClient:
             with self.opener.open(request, timeout=self.timeout) as response:
                 result = json.load(response)
             return completion_result(result, started, self.allow_length)
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError,
+                KeyError, IndexError, TypeError) as exc:
             # Do not persist exception bodies: providers can echo credentials or request content.
             return dict(response=None, finish_reason=None, usage=None, served_model=None,
                         latency_seconds=time.perf_counter() - started, error=type(exc).__name__)
@@ -204,7 +208,7 @@ def evaluate_qa(rows, predictions, client, policies, output_path, *, resume_reco
         raise ValueError('ASR predictions do not cover the selected manifest')
     # Validate every join before making requests. Never attach answers by positional zip alone.
     for index, (row, pred) in enumerate(zip(rows, predictions)):
-        if (pred.get('index') != index or pred.get('sample_id') != row['sample_id']
+        if (pred.get('sample_id') != row['sample_id']
                 or pred.get('reference') != row['text'] or pred.get('audio_sep') != row['audio_sep']
                 or pred.get('audio_mix') != row['audio_mix']
                 or not isinstance(pred.get('generated_transcription'), str)

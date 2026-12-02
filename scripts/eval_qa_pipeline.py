@@ -15,6 +15,51 @@ from serial_model_stages import run_model_stage
 
 ROOT = Path(__file__).resolve().parents[1]
 ASR = ROOT / 'src/MegaASR/A2S-SFT'
+# vLLM compiles small C helpers through Triton while it runs; that needs Python.h.
+# pip install and pip check succeed without it, so check before the ASR stage.
+HEADER_CHECK = ROOT / 'scripts/check_python_headers.py'
+
+
+def check_python_headers(python, role):
+    """Run the interpreter (or container wrapper) and require Python.h."""
+    try:
+        result = subprocess.run([str(python), str(HEADER_CHECK)], capture_output=True, text=True, timeout=3600)
+    except OSError as error:
+        raise SystemExit(f'Cannot run the {role} interpreter {python}: {error}')
+    detail = (result.stdout + result.stderr).strip().splitlines()[-3:]
+    if result.returncode != 0:
+        raise SystemExit(
+            f'The {role} interpreter {python} has no Python development headers (Python.h). '
+            'vLLM compiles native helpers at run time, so the model stage would fail after ASR. '
+            'Use Conda Python or a CUDA container wrapper (PIPELINE.md, "QA inference virtual environment"). '
+            f'Check output: {" | ".join(detail)}')
+    return dict(role=role, python=str(python), result=detail[-1] if detail else None)
+
+
+def preflight(args, voicebench):
+    """Check settings that are otherwise read only after the long ASR stage."""
+    checks = []
+    if args.qa_model_path and not (args.qa_model_path/'config.json').is_file():
+        raise SystemExit(f'--qa-model-path has no config.json: {args.qa_model_path}')
+    if args.local_grader_model_path and not (args.local_grader_model_path/'config.json').is_file():
+        raise SystemExit(f'--local-grader-model-path has no config.json: {args.local_grader_model_path}')
+    if voicebench:
+        from voicebench_sdqa import verify_resources
+        try:
+            verify_resources(args.voicebench_resources)
+        except (OSError, ValueError) as error:
+            raise SystemExit(f'--voicebench-resources: {error}')
+    if args.skip_python_header_check:
+        return checks
+    if args.qa_model_path and args.qa_backend == 'vllm':
+        checks.append(check_python_headers(args.qa_python, 'QA response'))
+    if args.local_grader_model_path:
+        grader_python = args.local_grader_python or args.qa_python
+        if checks and str(grader_python) == checks[0]['python']:
+            checks.append(dict(checks[0], role='local grader'))
+        else:
+            checks.append(check_python_headers(grader_python, 'local grader'))
+    return checks
 
 
 def main(argv=None):
@@ -59,8 +104,12 @@ def main(argv=None):
     p.add_argument('--local-grader-tensor-parallel-size', type=int, default=1)
     p.add_argument('--local-grader-dtype', choices=['auto', 'float16', 'bfloat16'], default='auto')
     p.add_argument('--gpu-audit', action='store_true', help='Require the allocated GPU to be idle between model processes')
+    p.add_argument('--skip-python-header-check', action='store_true',
+                   help='Only for tests with stand-in workers; real vLLM inference needs Python.h')
     p.add_argument('--voicebench-resources', type=Path)
-    p.add_argument('--voicebench-gpt-mode', choices=['auto', 'required', 'off'], default='auto')
+    p.add_argument('--voicebench-gpt-mode', choices=['auto', 'required', 'off'], default='off',
+                   help='External GPT grading sends references and responses to --grader-endpoint; '
+                        'off unless explicitly enabled')
     p.add_argument('--grader-endpoint', default='https://api.openai.com/v1/chat/completions')
     p.add_argument('--grader-key-env', default='OPENAI_API_KEY')
     add_flag_arguments(p)
@@ -87,6 +136,11 @@ def main(argv=None):
         p.error('VoiceBench sd-QA needs uniform task rows and --voicebench-resources')
     if args.local_grader_model_path and (not voicebench or not args.qa_model_path or args.voicebench_gpt_mode != 'off'):
         p.error('Local grading requires VoiceBench rows, a managed --qa-model-path, and --voicebench-gpt-mode off')
+    # Fail on configuration errors before the expensive ASR/judge stage.
+    early_client = (ChatClient(args.qa_endpoint, args.qa_model, args.qa_api_key_env, args.qa_timeout,
+                               args.qa_max_tokens, args.qa_temperature, allow_length=voicebench)
+                    if args.qa_endpoint else None)
+    python_checks = preflight(args, voicebench)
     args.out_dir.mkdir(parents=True, exist_ok=False)
     started = time.perf_counter()
     results = args.asr_results_dir or args.out_dir / 'asr_action'
@@ -148,8 +202,7 @@ def main(argv=None):
         qa_load_seconds = worker_summary['load_seconds']
         records = read_jsonl(generation_path)
     else:
-        client = ChatClient(args.qa_endpoint, args.qa_model, args.qa_api_key_env,
-                            args.qa_timeout, args.qa_max_tokens, args.qa_temperature, allow_length=voicebench)
+        client = early_client
         qa_load_seconds = time.perf_counter()-qa_load_started
         records = evaluate_qa(rows, predictions, client, args.policies, generation_path)
         client_metadata = client.metadata()
@@ -213,8 +266,10 @@ def main(argv=None):
                         ASR/'judge_inference.py', ROOT/'src/MegaASR/model/text_response.py',
                         ROOT/'scripts/voicebench_sdqa.py', ROOT/'scripts/eval_voicebench_qa.py',
                         ROOT/'scripts/flag_wer_audio.py', ROOT/'scripts/serial_model_stages.py',
-                        ROOT/'scripts/qa_model_worker.py', ROOT/'scripts/local_qa_grader.py']},
+                        ROOT/'scripts/qa_model_worker.py', ROOT/'scripts/local_qa_grader.py',
+                        ROOT/'scripts/check_python_headers.py']},
                    qa_client=client_metadata, policies=args.policies, limit=args.limit,
+                   python_header_checks=python_checks,
                    qa_resume=worker_summary.get('resume') if args.qa_model_path else None,
                    qa_load_seconds=qa_load_seconds,
                    qa_evaluation_seconds=scoring_seconds,
