@@ -1,0 +1,15 @@
+# QA responder and local correctness grader: Linux x86_64, NVIDIA CUDA 12.9.
+# Use Python 3.12 in a separate virtual environment.
+# Native compilation needs matching Python development headers (Python.h).
+# Creating a venv or installing these packages does not supply missing headers.
+# Use Python with headers, such as Conda Python or the verified CUDA container.
+# See PIPELINE.md for environment creation and the interpreter header check.
+# These core pins match the verified Hyak FP8 runtime.
+# ASR uses requirements.txt; CPU PEDANT uses requirements-voicebench-eval.txt.
+--extra-index-url https://download.pytorch.org/whl/cu129
+vllm @ https://github.com/vllm-project/vllm/releases/download/v0.24.0/vllm-0.24.0+cu129-cp38-abi3-manylinux_2_28_x86_64.whl#sha256=597949743f2a00c0539d9e2ff0f67b32c608a378e973f99e7529fd6fa9445f70
+torch==2.11.0+cu129
+torchaudio==2.11.0+cu129
+torchvision==0.26.0+cu129
+transformers==5.8.0
+huggingface_hub==1.33.0
