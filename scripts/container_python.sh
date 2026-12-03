@@ -78,7 +78,8 @@ for name in "${cache_vars[@]}"; do
   env_args+=(--env "$name=$value")
 done
 pass_vars=(CUDA_VISIBLE_DEVICES HF_HUB_OFFLINE TOKENIZERS_PARALLELISM OMP_NUM_THREADS
-           VLLM_WORKER_MULTIPROC_METHOD TVM_FFI_DISABLE_TORCH_C_DLPACK PYTHONDONTWRITEBYTECODE)
+           VLLM_WORKER_MULTIPROC_METHOD VLLM_USE_FLASHINFER_SAMPLER TVM_FFI_DISABLE_TORCH_C_DLPACK
+           PYTHONDONTWRITEBYTECODE)
 IFS=',' read -ra extra_vars <<< "${QA_PASS_ENV:-}"
 for name in "${pass_vars[@]}" ${extra_vars[@]+"${extra_vars[@]}"}; do
   if [[ -n "$name" && -n "${!name:-}" ]]; then env_args+=(--env "$name=${!name}"); fi

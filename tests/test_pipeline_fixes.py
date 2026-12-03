@@ -1,4 +1,5 @@
 """Regression checks for resume, process cleanup, HTTP errors, identifiers and preflight."""
+from contextlib import redirect_stderr
 import http.client
 import io
 import json
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import urllib.error
@@ -15,6 +17,8 @@ import wave
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'src'))
+from MegaASR.model import text_response
 from qa_pipeline import ChatClient, evaluate_qa, read_jsonl
 from qa_model_worker import load_resume
 from serial_model_stages import run_model_stage, stop_process_group
@@ -237,6 +241,88 @@ class PreflightTests(unittest.TestCase):
     def test_header_check_reports_a_working_interpreter(self):
         check = eval_qa_pipeline.check_python_headers(self.fake_python(0), 'QA response')
         self.assertEqual(check['result'], 'fake Python.h check')
+
+
+@unittest.skipUnless(hasattr(os, 'killpg'), 'POSIX executables required')
+class FlashInferSamplerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        cuda = patch.object(text_response, 'DEFAULT_CUDA_HOME', str(self.root / 'no-cuda'))
+        cuda.start()
+        self.addCleanup(cuda.stop)
+
+    def tool(self, folder, name, mode=0o755):
+        directory = self.root / folder
+        directory.mkdir(exist_ok=True)
+        (directory / name).write_text('#!/bin/sh\n')
+        (directory / name).chmod(mode)
+        return directory
+
+    def configure(self, environ):
+        with redirect_stderr(io.StringIO()) as stderr:
+            record = text_response.configure_flashinfer_sampler(environ)
+        return record, stderr.getvalue()
+
+    def test_missing_ninja_turns_off_the_flashinfer_sampler(self):
+        environ = dict(PATH=str(self.tool('bin', 'nvcc')))
+        record, message = self.configure(environ)
+        self.assertEqual(environ['VLLM_USE_FLASHINFER_SAMPLER'], '0')
+        self.assertEqual((record['source'], record['ninja']), ('missing_build_tools', None))
+        self.assertIn('ninja not found', message)
+
+    def test_ninja_file_without_execute_permission_counts_as_missing(self):
+        # The reported failure was "Permission denied: 'ninja'" during vLLM engine startup.
+        self.tool('bin', 'nvcc')
+        environ = dict(PATH=str(self.tool('bin', 'ninja', mode=0o644)))
+        record, _ = self.configure(environ)
+        self.assertEqual((record['source'], environ['VLLM_USE_FLASHINFER_SAMPLER']), ('missing_build_tools', '0'))
+
+    def test_cuda_home_without_nvcc_counts_as_missing_even_with_nvcc_on_path(self):
+        self.tool('bin', 'ninja')
+        (self.root / 'cuda').mkdir()
+        environ = dict(PATH=str(self.tool('bin', 'nvcc')), CUDA_HOME=str(self.root / 'cuda'))
+        record, message = self.configure(environ)
+        self.assertEqual((record['source'], record['nvcc']), ('missing_build_tools', None))
+        self.assertIn('nvcc not found', message)
+
+    def test_both_tools_keep_the_vllm_default(self):
+        self.tool('bin', 'ninja')
+        environ = dict(PATH=str(self.tool('bin', 'nvcc')))
+        record, message = self.configure(environ)
+        self.assertNotIn('VLLM_USE_FLASHINFER_SAMPLER', environ)
+        self.assertEqual(record['source'], 'vllm_default')
+        self.assertEqual(record['nvcc'], str(self.root / 'bin' / 'nvcc'))
+        self.assertEqual(message, '')
+
+    def test_explicit_setting_is_kept(self):
+        environ = dict(PATH=str(self.root), VLLM_USE_FLASHINFER_SAMPLER='1')
+        record, _ = self.configure(environ)
+        self.assertEqual(environ['VLLM_USE_FLASHINFER_SAMPLER'], '1')
+        self.assertEqual((record['source'], record['VLLM_USE_FLASHINFER_SAMPLER']), ('environment', '1'))
+
+    def test_setting_is_in_place_before_the_engine_starts_and_is_recorded(self):
+        seen = {}
+
+        class LLM:
+            def __init__(self, **kwargs):
+                seen.update({name: os.environ.get(name) for name in
+                             ('VLLM_USE_FLASHINFER_SAMPLER', 'TVM_FFI_DISABLE_TORCH_C_DLPACK')})
+
+        model_dir = self.root / 'model'
+        model_dir.mkdir()
+        (model_dir / 'config.json').write_text(json.dumps(dict(architectures=['Qwen3ForCausalLM'])))
+        stub = {'vllm': SimpleNamespace(LLM=LLM),
+                'vllm.platforms': SimpleNamespace(current_platform=SimpleNamespace(device_name='cuda'))}
+        with patch.dict(os.environ, {'PATH': str(self.root / 'empty')}), patch.dict(sys.modules, stub):
+            for name in ('VLLM_USE_FLASHINFER_SAMPLER', 'TVM_FFI_DISABLE_TORCH_C_DLPACK',
+                         'CUDA_HOME', 'CUDA_PATH', 'VLLM_CACHE_ROOT'):
+                os.environ.pop(name, None)
+            with redirect_stderr(io.StringIO()):
+                model = text_response.TextResponseModel(model_dir)
+        self.assertEqual(seen, dict(VLLM_USE_FLASHINFER_SAMPLER='0', TVM_FFI_DISABLE_TORCH_C_DLPACK='1'))
+        self.assertEqual(model.metadata()['flashinfer_sampler']['source'], 'missing_build_tools')
 
 
 if __name__ == '__main__':

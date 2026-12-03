@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -72,7 +73,8 @@ class ResponseTests(unittest.TestCase):
             path = Path(directory)
             (path/'config.json').write_text(json.dumps(dict(architectures=['Qwen3ForCausalLM'])))
             (path/'model_provenance.json').write_text(json.dumps(dict(model='Qwen/Qwen3-1.7B', revision='a'*40)))
-            with patch('platform.system', return_value='Linux'), patch.dict(sys.modules, {
+            # patch.dict(os.environ) undoes the sampler settings that the model sets before loading vLLM.
+            with patch('platform.system', return_value='Linux'), patch.dict(os.environ), patch.dict(sys.modules, {
                 'vllm': SimpleNamespace(LLM=LLM, SamplingParams=lambda **kwargs: kwargs),
                 'vllm.platforms': SimpleNamespace(current_platform=SimpleNamespace(device_name='cuda')),
             }):

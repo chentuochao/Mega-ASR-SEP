@@ -124,6 +124,27 @@ Install the QA dependencies:
 
 The header check does not verify the compiler, CUDA toolchain, or model execution.
 Run the GPU smoke test below to verify inference in the selected environment.
+
+#### FlashInfer sampling kernels
+
+vLLM uses FlashInfer for top-k and top-p sampling when FlashInfer is installed.
+FlashInfer compiles these kernels at first use; the build runs `ninja` from `PATH` and needs the CUDA compiler `nvcc`.
+vLLM runs the sampler once at engine startup, also for greedy QA.
+The pipeline does not activate the QA environment, so `PATH` often does not contain these tools.
+Without them, the engine stops at startup with an error such as `PermissionError: [Errno 13] Permission denied: 'ninja'`.
+
+The QA worker checks for both tools before it loads vLLM.
+It searches `PATH` for `ninja`, and `CUDA_HOME`, `CUDA_PATH`, `PATH`, and `/usr/local/cuda` for `nvcc`.
+If either tool is missing, the worker sets `VLLM_USE_FLASHINFER_SAMPLER=0`.
+vLLM then uses its PyTorch sampler, which needs no compilation.
+Greedy QA responses do not use the top-k/top-p sampler.
+The local grader samples three votes, so individual votes can differ from a run that uses FlashInfer.
+
+The worker records its decision as `flashinfer_sampler` in `qa_worker_summary.json` and `local_grader_summary.json`.
+To override the decision, set `VLLM_USE_FLASHINFER_SAMPLER` to `0` or `1` before the run.
+Set `1` only when `ninja` and a CUDA 12.9 `nvcc` are available as described above.
+The worker also sets `TVM_FFI_DISABLE_TORCH_C_DLPACK=1` unless it is already set.
+This setting skips an optional tvm-ffi build that the pipeline does not need.
 Use `--qa-python "$QA_PYTHON"` for responses and `--local-grader-python "$QA_PYTHON"` for local grading.
 For interactive work, use `source "$RUN/qa-env/bin/activate"` for a venv or `conda activate "$RUN/qa-env"` for Conda.
 These NVIDIA wheels do not run on macOS.
@@ -160,6 +181,11 @@ To avoid reading the environment from shared storage in every job, archive its c
 Write its checksum with `sha256sum qa-env.tar.gz > qa-env.tar.gz.sha256`, and set `QA_ENV_ARCHIVE` to the archive.
 The wrapper verifies the checksum, extracts the archive to node-local scratch, and mounts it at `QA_ENV_PREFIX`.
 Keep an empty directory at `QA_ENV_PREFIX` when its parent directory is bound.
+
+The wrapper starts the container with a clean environment and passes only selected variables.
+It passes `VLLM_USE_FLASHINFER_SAMPLER` and `TVM_FFI_DISABLE_TORCH_C_DLPACK` when they are set.
+To pass another variable, add its name to the comma-separated `QA_PASS_ENV` list.
+In the verified container runs, the FlashInfer kernel build succeeded and vLLM used the FlashInfer sampler.
 
 ### CPU scoring virtual environment
 

@@ -4,7 +4,47 @@ import math
 import os
 from pathlib import Path
 import platform
+import shutil
+import sys
 import time
+
+# Where PyTorch and FlashInfer look for nvcc when CUDA_HOME, CUDA_PATH and PATH do not give it.
+DEFAULT_CUDA_HOME = '/usr/local/cuda'
+
+
+def find_nvcc(environ=os.environ):
+    """Return the nvcc that a FlashInfer kernel build would use, or None."""
+    for variable in ('CUDA_HOME', 'CUDA_PATH'):
+        if environ.get(variable):
+            candidate = Path(environ[variable])/'bin'/'nvcc'
+            return str(candidate) if os.access(candidate, os.X_OK) else None
+    found = shutil.which('nvcc', path=environ.get('PATH', os.defpath))
+    if found:
+        return found
+    candidate = Path(DEFAULT_CUDA_HOME)/'bin'/'nvcc'
+    return str(candidate) if os.access(candidate, os.X_OK) else None
+
+
+def configure_flashinfer_sampler(environ=os.environ):
+    """Turn off vLLM's FlashInfer sampler when its kernels cannot be built.
+
+    FlashInfer compiles its top-k/top-p sampling kernels on first use with
+    ninja and nvcc. vLLM runs that sampler while the engine starts, even for
+    greedy requests, so a missing tool stops the engine before any request.
+    An explicit VLLM_USE_FLASHINFER_SAMPLER setting is kept. Returns a record
+    of the choice for run metadata.
+    """
+    record = dict(ninja=shutil.which('ninja', path=environ.get('PATH', os.defpath)), nvcc=find_nvcc(environ))
+    setting = environ.get('VLLM_USE_FLASHINFER_SAMPLER')
+    if setting is not None:
+        return dict(record, VLLM_USE_FLASHINFER_SAMPLER=setting, source='environment')
+    if record['ninja'] and record['nvcc']:
+        return dict(record, VLLM_USE_FLASHINFER_SAMPLER=None, source='vllm_default')
+    environ['VLLM_USE_FLASHINFER_SAMPLER'] = '0'
+    missing = ' and '.join(name for name in ('ninja', 'nvcc') if not record[name])
+    print(f'{missing} not found: set VLLM_USE_FLASHINFER_SAMPLER=0, so vLLM uses its PyTorch sampler',
+          file=sys.stderr, flush=True)
+    return dict(record, VLLM_USE_FLASHINFER_SAMPLER='0', source='missing_build_tools')
 
 
 def validate_text_model_config(config):
@@ -49,6 +89,10 @@ class TextResponseModel:
                     ('TVM_FFI_CACHE_DIR', 'tvm-ffi'),
                 ):
                     os.environ.setdefault(variable, str(Path(runtime_cache)/subdirectory))
+            # Both settings must be in place before vLLM, FlashInfer and tvm-ffi are imported.
+            self.flashinfer_sampler = configure_flashinfer_sampler()
+            # Skip tvm-ffi's optional PyTorch DLPack build; when that build fails, tvm-ffi uses its standard path.
+            os.environ.setdefault('TVM_FFI_DISABLE_TORCH_C_DLPACK', '1')
             try:
                 from vllm import LLM
                 from vllm.platforms import current_platform
@@ -95,6 +139,7 @@ class TextResponseModel:
             result['engine_platform'] = self.engine_platform
             result['engine_options'] = self.engine_options
             result['vllm_device_name'] = self.vllm_device_name
+            result['flashinfer_sampler'] = self.flashinfer_sampler
             if self.device == 'metal':
                 result['metal_compute_backend'] = os.environ.get('VLLM_METAL_BACKEND', 'mlx')
         return result
